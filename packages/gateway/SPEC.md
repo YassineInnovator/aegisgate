@@ -35,3 +35,106 @@ Streaming (Phase 5) · tools (Phase 4) · cloud adapters, router, privacy lock, 
 | 401 / 403 | `auth` | no | stop and alert |
 | Other 4xx (400, 404, 422) | `bad_request` | no | stop: the request itself is wrong |
 | Anything else | `unknown` | no | stop |
+
+## Phase 2: Cloud AI + router (spec AEG-8, build AEG-9 to AEG-12)
+
+**Goal:** every request goes through one `Router`. It scans the request for private data, picks local or cloud, and falls back to the next provider when one fails. Private data never leaves the machine, even when the local model is down.
+
+### The two examples it must handle
+1. *"Client jean.dupont@acme.fr, IBAN FR76 3000 6000 0112 3456 7890 189, can't download invoices, error 502 since deploy v2.14."* An email and an IBAN are found, so the request is locked to Ollama. `502` and `v2.14` are not phone numbers.
+2. *"Compare Redis and Memcached for our session cache, with pros and cons."* No PII and complex, so it goes to Groq; if Groq fails with a retryable error, Gemini answers. The route says `complex + groq failed (rate_limited) -> gemini`.
+
+### In scope
+- `scanPii(text)`: a local, deterministic detector for emails, IBANs, phone numbers, card numbers and a configurable list of internal terms (patterns + IBAN and Luhn checksums). No model call.
+- Privacy lock: a request with any finding may only go to providers whose `location` is `"local"`.
+- `classifyDifficulty(request)`: `"simple"` or `"complex"` from rules you can explain on the dashboard. No model call.
+- `GroqProvider`, `GeminiProvider`: `location: "cloud"`, same `Provider` contract and `ProviderError` table as Phase 1.
+- `Router`: builds the ordered list of candidates, walks it on retryable failures, and returns the answer with a `route` record (what the dashboard will show).
+- An estimated cost per request, from a price table.
+
+### Out of scope (later phases)
+Streaming (5) · tools and the agent (4) · RAG context (3) · storing route records, dashboard, HTTP API (5) · an LLM-based difficulty classifier tuned with evals (6) · health checks, circuit breaker, `retry-after` scheduling · a Claude adapter (no free tier; it would be one more adapter, nothing else changes) · names, postal addresses and other PII that needs a model to detect.
+
+### PII scanner
+| ID | Rule |
+|---|---|
+| P1 | `scanPii(text)` returns findings `{ type: "email" \| "iban" \| "phone" \| "card" \| "internal_term", start, end }`. It never calls a model or the network. |
+| P2 | The router scans everything that would be sent: the system prompt and every message, not only the last one. |
+| P3 | Email: `local-part@domain.tld`. |
+| P4 | IBAN: 2 letters, 2 check digits, then 11 to 30 letters or digits, with optional spaces between groups of 4. It is flagged even when the mod-97 checksum fails (a mistyped IBAN is still private); the finding records `checksumValid`. |
+| P5 | Phone: `+` and a country code followed by 8 to 14 digits, or a national number `0` + 9 digits (French and Moroccan formats), with optional spaces, dots or dashes between groups. |
+| P6 | Not PII: HTTP codes (`502`), versions (`v2.14`), dates, times, short numbers. The test corpus holds both lists and includes example 1. |
+| P7 | When in doubt, flag it: a false positive only keeps a request local, a false negative leaks it. |
+| P8 | Findings carry types and positions, never the matched text, so nothing downstream can log what was detected. |
+| P9 | Card number: 13 to 19 digits with optional spaces or dashes, flagged when the Luhn check passes (the check keeps long order or ticket IDs out). |
+| P10 | Internal terms: a list from config (`PII_INTERNAL_TERMS`, comma-separated: project code names, internal domains), matched as whole words, case-insensitive. Empty by default. |
+
+### Privacy lock
+| ID | Rule |
+|---|---|
+| L1 | A request with at least one finding is *locked*: only providers with `location: "local"` are candidates. Difficulty, cost and caller options cannot unlock it. |
+| L2 | Locked, and the local provider fails with any error: the router throws `RouterError` kind `privacy_lock`. It never falls back to the cloud. |
+| L3 | The caller may pass `forceLocal: true` to lock a request without PII. There is no option to force the cloud. |
+| L4 | `OllamaProvider` throws at construction when its `baseURL` host is not loopback (`127.0.0.1`, `localhost`, `::1`) or listed in `LOCAL_TRUSTED_HOSTS`. A "local" provider pointed at a cloud URL would silently break the lock (the Phase 1 smoke run hit exactly this through `ANTHROPIC_BASE_URL`). |
+
+### Difficulty
+| ID | Rule |
+|---|---|
+| D1 | `classifyDifficulty(request)` returns `{ level: "simple" \| "complex", reasons: string[] }`. Deterministic, no model call. |
+| D2 | `complex` when any rule fires: input over 1,500 characters; a code block; an analysis keyword in English or French (compare, vs, pros and cons, trade-off, design, architecture, analyze, step by step, why / comparer, avantages et inconvénients, analyser, concevoir, pourquoi); `maxTokens` over 1,000; more than 6 messages. Otherwise `simple`. |
+| D3 | Thresholds and keywords live as constants in one file, to be tuned with evals in Phase 6. Example 2 is `complex`; "What does an API gateway do?" is `simple`. |
+
+### Cloud adapters (Groq, Gemini)
+| ID | Rule |
+|---|---|
+| C1 | `GroqProvider` and `GeminiProvider` implement `Provider` with `location: "cloud"`, using the official SDKs (`groq-sdk`, `@google/genai`). No SDK type leaks out. |
+| C2 | Key and model come from config: `GROQ_API_KEY` / `GROQ_MODEL`, `GEMINI_API_KEY` / `GEMINI_MODEL`. Default models are picked in AEG-10 from each provider's current free tier. Keys are never logged. |
+| C3 | A provider without its key is *not configured*: the router leaves it out and says so in the route. It is not an error. |
+| C4 | One call per `chat()`: SDK retries are turned off, checked with a stub server as in Phase 1 AC6. |
+| C5 | Errors follow the Phase 1 table through one shared status-to-kind function exported from `errors.ts`: 429 `rate_limited`, 5xx `server`, 401/403 `auth`, other 4xx `bad_request`, network failure `unreachable`, deadline `timeout`, anything else `unknown`. |
+| C6 | Stop reasons: Groq `stop` -> `end_turn`, `length` -> `max_tokens`, `tool_calls` -> `tool_use`; Gemini `STOP` -> `end_turn`, `MAX_TOKENS` -> `max_tokens`. Anything else, safety blocks included, -> `other`. |
+| C7 | Usage keeps the Phase 1 meaning: `inputTokens` excludes cached tokens. Groq and Gemini count cached tokens inside their prompt total, so the adapter subtracts them. Groq: `prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens` (0 when absent). Gemini: `promptTokenCount`, `candidatesTokenCount` + `thoughtsTokenCount`, `cachedContentTokenCount`. |
+| C8 | Gemini receives `assistant` messages as role `model`, and `system` as `systemInstruction`. |
+
+C6 and C7 describe the providers' response fields as documented today; AEG-10 checks them against the installed SDKs before coding.
+
+### Router and fallback
+| ID | Rule |
+|---|---|
+| F1 | `router.chat(request)` runs: scan, lock, classify, build the candidate list, walk it. |
+| F2 | Candidates: locked -> `[local]`. Not locked and `simple` -> `[local, groq, gemini]`. Not locked and `complex` -> `[groq, gemini, local]`: local is the last resort, and the `reason` says so when it answers. Providers that are not configured are left out. |
+| F3 | Each candidate is called once. A `retryable` error moves to the next candidate. A non-retryable error stops the walk: `RouterError` kind `stopped`, with that `ProviderError` as `cause`. An `auth` error is also logged as an alert. |
+| F4 | Every candidate failed with a retryable error: `RouterError` kind `exhausted`, listing all attempts. |
+| F5 | The router never sleeps and never calls the same provider twice for one request. |
+
+### Route record and cost
+| ID | Rule |
+|---|---|
+| R1 | `router.chat()` returns the answering provider's `ChatResponse` plus `route`: `privacyLock`, `piiTypes` (types only), `difficulty` and its reasons, the ordered `attempts` (`provider`, `model`, `location`, `outcome` = `ok` or the error kind, `latencyMs`, `freeTier`), one readable `reason` line, `estimatedCostEur`, `totalLatencyMs`. |
+| R2 | The route record never contains message text or detected PII. |
+| R3 | `estimatedCostEur` = input, output and cached tokens times each provider's paid list prices, from a config table per provider and model, even on a free tier. The attempt's `freeTier: true` says nothing was actually charged, so the dashboard can show the savings. Local costs 0. |
+| R4 | `RouterError` carries the same partial route record (lock, attempts), so a failure is as visible on the dashboard as a success. |
+
+### Tests
+| ID | Rule |
+|---|---|
+| T1 | Every rule above has a unit test with fake providers: no network, no Ollama, no API key. |
+| T2 | Privacy lock tests assert the cloud fakes were called **zero** times, including when the local provider fails. |
+| T3 | Each cloud adapter has a smoke script (one real call, needs its key). `scripts/try-router.ts` replays examples 1 and 2, with Groq forced down, so you can watch the routing. |
+
+### Build order
+| Ticket | What | Needs |
+|---|---|---|
+| AEG-9 | `scanPii` and its test corpus (P1-P10) | nothing |
+| AEG-10 | Groq and Gemini adapters, shared status-to-kind function, smoke scripts (C1-C8) | free API keys |
+| AEG-11 | Difficulty, privacy lock, router, route record, cost, `LOCAL_TRUSTED_HOSTS` (D, L, F, R) | AEG-9, AEG-10 |
+| AEG-12 | `try-router` demo of examples 1 and 2 (T3) | AEG-11 |
+
+### Decisions (AEG-8)
+| # | Question | Decision | Where |
+|---|---|---|---|
+| 1 | Every cloud provider fails on a complex request without PII | The local model answers as a last resort, and the `reason` says so | F2 |
+| 2 | Cost on free tiers | Paid list price as `estimatedCostEur`, plus `freeTier: true` on the attempt | R1, R3 |
+| 3 | More PII types | Card numbers (Luhn) and a configurable list of internal terms (the README's "internal info") | P9, P10 |
+| 4 | Cloud order | Groq before Gemini (lower latency); the order is one config line | F2 |
+| 5 | `bad_request` on one cloud provider (e.g. a prompt too long for that model) | Stops the walk, as in the Phase 1 table; revisit if it gets in the way | F3 |
