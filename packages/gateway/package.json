@@ -7,7 +7,12 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "vitest run --passWithNoTests",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "smoke": "tsx scripts/smoke-ollama.ts",
+    "try": "tsx scripts/try-ollama.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.11.0"
   }
 }
