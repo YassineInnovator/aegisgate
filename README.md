@@ -19,6 +19,12 @@ Companies want AI, but they can't risk sending customer data to the internet, an
 - [ ] **Phase 5**: Web API + React dashboard
 - [ ] **Phase 6**: Quality tests, Docker, CI/CD
 
+## Repo layout
+npm workspaces monorepo:
+- `packages/gateway/`: `@aegisgate/gateway`, the provider interface and model adapters (Phase 1 onwards)
+- `labs/`: Phase 1 learning exercises (`npm run ex1`, `ex2`, `ex3`)
+- `docs/findings/`: what each phase taught
+
 ## Built with
 TypeScript · Node.js · React · Supabase (PostgreSQL + pgvector) · Ollama · Anthropic SDK · MCP · Vitest · Docker
 

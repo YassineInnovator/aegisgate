@@ -1,5 +1,5 @@
 // ex3-tools-zod.ts: Phase 1 / AEG-3, tool-use loop + Zod validation
-// Run: npx tsx src/day1/ex3-tools-zod.ts
+// Run: npm run ex3
 //
 // SPEC (acceptance criteria)
 //  AC1  One tool (get_server_metrics). Its JSON schema is generated FROM the Zod schema (single source of truth).
