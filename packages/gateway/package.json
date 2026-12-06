@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "smoke": "tsx scripts/smoke-ollama.ts",
-    "try": "tsx scripts/try-ollama.ts"
+    "try": "tsx scripts/try-ollama.ts",
+    "try:pii": "tsx scripts/try-pii.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.11.0"

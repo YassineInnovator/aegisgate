@@ -16,3 +16,13 @@ export {
   type MessagesClient,
   type OllamaProviderOptions,
 } from "./providers/ollama.js";
+export {
+  scanPii,
+  scanRequest,
+  parseInternalTerms,
+  type PiiFinding,
+  type PiiType,
+  type RequestFinding,
+  type RequestScan,
+  type ScanOptions,
+} from "./pii/scanner.js";
