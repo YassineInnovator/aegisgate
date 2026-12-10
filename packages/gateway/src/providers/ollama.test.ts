@@ -1,8 +1,9 @@
 // Unit tests for OllamaProvider. A fake client is injected: no Ollama needed (AC8).
 import Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../errors.js";
 import type { ChatRequest, Provider } from "../types.js";
+import { isLocalHost, parseTrustedHosts } from "./local-host.js";
 import { OllamaProvider, type MessagesClient } from "./ollama.js";
 
 const MODEL = "qwen2.5:3b";
@@ -127,6 +128,79 @@ describe("OllamaProvider", () => {
       const { client } = fakeClient({ reply: message({ stop_reason: sdkReason }) });
       const res = await new OllamaProvider({ model: MODEL, client }).chat(REQUEST);
       expect(res.stopReason).toBe(expected);
+    });
+  });
+
+  describe("L4: the baseURL must be local", () => {
+    const build = (baseURL: string, trustedHosts: readonly string[] = []) => () =>
+      new OllamaProvider({ model: MODEL, baseURL, trustedHosts, client: fakeClient().client });
+
+    it.each([
+      "http://127.0.0.1:11434",
+      "http://localhost:11434",
+      "https://LOCALHOST",
+      "http://[::1]:11434",
+    ])("accepts loopback: %s", (baseURL) => {
+      expect(build(baseURL)).not.toThrow();
+    });
+
+    it("accepts the default baseURL", () => {
+      expect(() => new OllamaProvider({ model: MODEL, trustedHosts: [], client: fakeClient().client })).not.toThrow();
+    });
+
+    it.each([
+      ["a cloud API", "https://api.anthropic.com"],
+      ["a LAN host not listed", "http://gpu-box.lan:11434"],
+      ["loopback as a subdomain", "http://127.0.0.1.evil.example"],
+      ["localhost as a subdomain", "http://localhost.evil.example"],
+      ["loopback as user info", "http://127.0.0.1@evil.example"],
+      ["another 127.x address", "http://127.0.0.2:11434"],
+    ])("refuses %s: %s", (_label, baseURL) => {
+      expect(build(baseURL)).toThrow(/not loopback .* LOCAL_TRUSTED_HOSTS/);
+    });
+
+    it("checks even when a client is injected", () => {
+      expect(build("https://api.groq.com")).toThrow(/OllamaProvider/);
+    });
+
+    it("refuses a baseURL that is not a URL, without echoing it", () => {
+      expect(build("not a url")).toThrow(/not a valid URL/);
+      expect(build("not a url")).not.toThrow(/not a url"/);
+    });
+
+    it("accepts a host listed in trustedHosts (case, spaces and IPv6 brackets ignored)", () => {
+      expect(build("http://GPU-Box.lan:11434", [" gpu-box.lan "])).not.toThrow();
+      expect(build("http://[fd00::1]:11434", ["FD00::1"])).not.toThrow();
+      expect(build("http://192.168.1.20:11434", ["gpu-box.lan", "192.168.1.20"])).not.toThrow();
+    });
+
+    describe("default: LOCAL_TRUSTED_HOSTS from the environment", () => {
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it("trusts the hosts it lists", () => {
+        vi.stubEnv("LOCAL_TRUSTED_HOSTS", "gpu-box.lan, 192.168.1.20");
+        expect(() => new OllamaProvider({ model: MODEL, baseURL: "http://192.168.1.20:11434" })).not.toThrow();
+      });
+
+      it("trusts nothing more when it is empty", () => {
+        vi.stubEnv("LOCAL_TRUSTED_HOSTS", "");
+        expect(() => new OllamaProvider({ model: MODEL, baseURL: "http://192.168.1.20:11434" })).toThrow(/L4/);
+      });
+    });
+  });
+
+  describe("parseTrustedHosts (LOCAL_TRUSTED_HOSTS config)", () => {
+    it("splits on commas, trims, lowercases, drops blanks and IPv6 brackets", () => {
+      expect(parseTrustedHosts(" GPU-Box.lan, ,[fd00::1],192.168.1.20 ")).toEqual(["gpu-box.lan", "fd00::1", "192.168.1.20"]);
+      expect(parseTrustedHosts(undefined)).toEqual([]);
+    });
+
+    it("isLocalHost: loopback always, other hosts only when listed", () => {
+      expect(isLocalHost("[::1]")).toBe(true);
+      expect(isLocalHost("gpu-box.lan")).toBe(false);
+      expect(isLocalHost("gpu-box.lan", ["GPU-BOX.LAN"])).toBe(true);
     });
   });
 

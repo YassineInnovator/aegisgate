@@ -200,6 +200,40 @@ describe("GeminiProvider", () => {
     });
   });
 
+  describe("decision 9: a key Gemini rejects with HTTP 400 is an auth failure", () => {
+    // The body Gemini sends for a wrong key; the SDK puts it, JSON-encoded, in ApiError.message.
+    const body = (reason: string, message: string) =>
+      JSON.stringify({
+        error: {
+          code: 400,
+          message,
+          status: "INVALID_ARGUMENT",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason, domain: "googleapis.com" }],
+        },
+      });
+
+    it.each([
+      ["invalid key", body("API_KEY_INVALID", "API key not valid. Please pass a valid API key.")],
+      ["expired key", body("API_KEY_EXPIRED", "API key expired. Please renew the API key.")],
+    ])("%s -> auth, not retryable, status 400 kept, key masked", async (_label, message) => {
+      const thrown = new ApiError({ message: `${message} ${FAKE_KEY}`, status: 400 });
+      const err = await new GeminiProvider({ apiKey: FAKE_KEY, client: fakeClient({ throws: thrown }).client })
+        .chat(REQUEST)
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err).toMatchObject({ kind: "auth", retryable: false, status: 400, provider: "gemini" });
+      expect((err as ProviderError).cause).toBe(thrown);
+      expect((err as ProviderError).message).not.toContain(FAKE_KEY);
+    });
+
+    it("any other 400 stays bad_request (decision 5)", async () => {
+      const thrown = new ApiError({ message: body("BAD_REQUEST", "The input token count exceeds the limit."), status: 400 });
+      const err = await gemini(fakeClient({ throws: thrown }).client).chat(REQUEST).catch((e: unknown) => e);
+      expect(err).toMatchObject({ kind: "bad_request", status: 400 });
+    });
+  });
+
   describe("C6: stop reasons", () => {
     it.each([
       ["STOP", "end_turn"],
