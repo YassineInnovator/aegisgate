@@ -61,12 +61,12 @@ Streaming (5) · tools and the agent (4) · RAG context (3) · storing route rec
 | P1 | `scanPii(text)` returns findings `{ type: "email" \| "iban" \| "phone" \| "card" \| "internal_term", start, end }`. It never calls a model or the network. |
 | P2 | The router scans everything that would be sent: the system prompt and every message, not only the last one. |
 | P3 | Email: `local-part@domain.tld`. |
-| P4 | IBAN: 2 letters, 2 check digits, then 11 to 30 letters or digits, with optional spaces between groups of 4. It is flagged even when the mod-97 checksum fails (a mistyped IBAN is still private); the finding records `checksumValid`. |
-| P5 | Phone: `+` and a country code followed by 8 to 14 digits, or a national number `0` + 9 digits (French and Moroccan formats), with optional spaces, dots or dashes between groups. |
+| P4 | IBAN: 2 letters, 2 check digits, then 11 to 30 letters or digits (at least 8 of them digits), with optional spaces between groups of 4, in upper or lower case. It is flagged even when the mod-97 checksum fails (a mistyped IBAN is still private); the finding records `checksumValid`. |
+| P5 | Phone: `+` or `00`, then 9 to 15 digits (country code included), or a national number `0` + 9 digits (French and Moroccan formats), with optional spaces, dots or dashes between groups. |
 | P6 | Not PII: HTTP codes (`502`), versions (`v2.14`), dates, times, short numbers. The test corpus holds both lists and includes example 1. |
 | P7 | When in doubt, flag it: a false positive only keeps a request local, a false negative leaks it. |
 | P8 | Findings carry types and positions, never the matched text, so nothing downstream can log what was detected. |
-| P9 | Card number: 13 to 19 digits with optional spaces or dashes, flagged when the Luhn check passes (the check keeps long order or ticket IDs out). |
+| P9 | Card number: 13 to 19 digits with optional spaces or dashes, flagged when the Luhn check passes (the check keeps long order or ticket IDs out). Digits that follow it after a space or dash (a CVV, a phone number) don't hide it. |
 | P10 | Internal terms: a list from config (`PII_INTERNAL_TERMS`, comma-separated: project code names, internal domains), matched as whole words, case-insensitive. Empty by default. |
 
 ### Privacy lock

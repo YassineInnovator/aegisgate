@@ -41,3 +41,13 @@ export {
   type GeminiEnv,
   type GeminiProviderOptions,
 } from "./providers/gemini.js";
+export {
+  scanPii,
+  scanRequest,
+  parseInternalTerms,
+  type PiiFinding,
+  type PiiType,
+  type RequestFinding,
+  type RequestScan,
+  type ScanOptions,
+} from "./pii/scanner.js";

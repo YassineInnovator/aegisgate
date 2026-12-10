@@ -12,7 +12,8 @@
     "smoke": "tsx scripts/smoke-ollama.ts",
     "smoke:groq": "tsx scripts/smoke-groq.ts",
     "smoke:gemini": "tsx scripts/smoke-gemini.ts",
-    "try": "tsx scripts/try-ollama.ts"
+    "try": "tsx scripts/try-ollama.ts",
+    "try:pii": "tsx scripts/try-pii.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.11.0",
