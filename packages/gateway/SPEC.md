@@ -87,16 +87,16 @@ Streaming (5) · tools and the agent (4) · RAG context (3) · storing route rec
 ### Cloud adapters (Groq, Gemini)
 | ID | Rule |
 |---|---|
-| C1 | `GroqProvider` and `GeminiProvider` implement `Provider` with `location: "cloud"`, using the official SDKs (`groq-sdk`, `@google/genai`). No SDK type leaks out. |
-| C2 | Key and model come from config: `GROQ_API_KEY` / `GROQ_MODEL`, `GEMINI_API_KEY` / `GEMINI_MODEL`. Default models are picked in AEG-10 from each provider's current free tier. Keys are never logged. |
-| C3 | A provider without its key is *not configured*: the router leaves it out and says so in the route. It is not an error. |
-| C4 | One call per `chat()`: SDK retries are turned off, checked with a stub server as in Phase 1 AC6. |
-| C5 | Errors follow the Phase 1 table through one shared status-to-kind function exported from `errors.ts`: 429 `rate_limited`, 5xx `server`, 401/403 `auth`, other 4xx `bad_request`, network failure `unreachable`, deadline `timeout`, anything else `unknown`. |
-| C6 | Stop reasons: Groq `stop` -> `end_turn`, `length` -> `max_tokens`, `tool_calls` -> `tool_use`; Gemini `STOP` -> `end_turn`, `MAX_TOKENS` -> `max_tokens`. Anything else, safety blocks included, -> `other`. |
-| C7 | Usage keeps the Phase 1 meaning: `inputTokens` excludes cached tokens. Groq and Gemini count cached tokens inside their prompt total, so the adapter subtracts them. Groq: `prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens` (0 when absent). Gemini: `promptTokenCount`, `candidatesTokenCount` + `thoughtsTokenCount`, `cachedContentTokenCount`. |
+| C1 | `GroqProvider` and `GeminiProvider` implement `Provider` with `location: "cloud"`, using the official SDKs (`groq-sdk`, `@google/genai`). No SDK type leaks out: `chat()` takes and returns AegisGate types and throws `ProviderError`. The SDK client types (`GroqChatClient`, `GeminiModelsClient`) are test seams for the `client` option and are not exported from the package. |
+| C2 | Key and model come from config: `GROQ_API_KEY` / `GROQ_MODEL`, `GEMINI_API_KEY` / `GEMINI_MODEL`. Defaults (free tiers, checked 2026-12-08): Groq `openai/gpt-oss-120b`, Gemini `gemini-3.5-flash-lite` (why: decision 6). Keys are never logged: the provider keeps its SDK client in a `#private` field, so `console.log` and `JSON.stringify` never show the key; error messages mask it; Gemini sends it in the `x-goog-api-key` header, never in the URL. Base URLs are set by the adapter, never read from `GROQ_BASE_URL` / `GOOGLE_GEMINI_BASE_URL`. |
+| C3 | A provider without its key is *not configured*: the router leaves it out and says so in the route. It is not an error. `groqProviderFromEnv()` / `geminiProviderFromEnv()` return `undefined` when the key is missing or blank. |
+| C4 | One call per `chat()`: SDK retries are turned off (Groq `maxRetries: 0`, Gemini `retryOptions: { attempts: 1 }`), checked with a stub server as in Phase 1 AC6. |
+| C5 | Errors follow the Phase 1 table through one shared status-to-kind function exported from `errors.ts`, `statusToKind(status)`: 429 `rate_limited`, 5xx `server`, 401/403 `auth`, other 4xx `bad_request`, `"network"` `unreachable`, `"timeout"` `timeout`, anything else `unknown`. Each adapter only maps its SDK's errors to a status: Groq like the Anthropic SDK (same error classes); Gemini `ApiError.status`, an aborted request (`AbortError`) is the deadline, `TypeError: fetch failed` is a network failure. Ollama uses the same function. |
+| C6 | Stop reasons: Groq `stop` -> `end_turn`, `length` -> `max_tokens`, `tool_calls` -> `tool_use`; Gemini `STOP` -> `end_turn`, `MAX_TOKENS` -> `max_tokens`. Anything else, safety blocks included, -> `other` (Groq `function_call`, deprecated; Gemini `SAFETY`, `RECITATION`, `PROHIBITED_CONTENT`, ...). A Gemini prompt blocked before any answer has no candidate: empty text, `other`, not an error. |
+| C7 | Usage keeps the Phase 1 meaning: `inputTokens` excludes cached tokens. Groq and Gemini count cached tokens inside their prompt total, so the adapter subtracts them. Groq: `prompt_tokens`, `completion_tokens` (reasoning tokens included), `prompt_tokens_details.cached_tokens`. Gemini: `promptTokenCount`, `candidatesTokenCount` + `thoughtsTokenCount`, `cachedContentTokenCount`. Every one of these fields is optional in the SDKs (Groq's whole `usage` too): 0 when absent. Groq gets `maxTokens` as `max_completion_tokens` (`max_tokens` is deprecated). |
 | C8 | Gemini receives `assistant` messages as role `model`, and `system` as `systemInstruction`. |
 
-C6 and C7 describe the providers' response fields as documented today; AEG-10 checks them against the installed SDKs before coding.
+C6 and C7 were checked in AEG-10 against the installed SDKs (`groq-sdk` 1.6.0, `@google/genai` 3.8.0): the field names and stop reasons match. The SDKs only added detail: every usage field is optional, and the Groq and Gemini enums have more values that fall into `other`. The rows above now say so.
 
 ### Router and fallback
 | ID | Rule |
@@ -138,3 +138,10 @@ C6 and C7 describe the providers' response fields as documented today; AEG-10 ch
 | 3 | More PII types | Card numbers (Luhn) and a configurable list of internal terms (the README's "internal info") | P9, P10 |
 | 4 | Cloud order | Groq before Gemini (lower latency); the order is one config line | F2 |
 | 5 | `bad_request` on one cloud provider (e.g. a prompt too long for that model) | Stops the walk, as in the Phase 1 table; revisit if it gets in the way | F3 |
+
+### Decisions (AEG-10)
+| # | Question | Decision | Where |
+|---|---|---|---|
+| 6 | Default cloud models (free tiers on 2026-12-08) | Groq `openai/gpt-oss-120b`: the Llama models were shut down on the free plan on 2026-08-16, and Groq names it as their replacement. Gemini `gemini-3.5-flash-lite`: stable and free of charge. It thinks at the `minimal` level by default, so thinking rarely uses up the caller's `maxTokens`, and its free daily quota is reported to be much larger than Flash's (exact limits: AI Studio's rate-limit page). Both reasoning and thinking count as output (C7): a small `maxTokens` can end in `max_tokens` with empty text. One env line changes either model | C2 |
+| 7 | Gemini answers an invalid key with HTTP 400 (`INVALID_ARGUMENT`), not 401 (known behavior, not yet seen in a smoke run) | Kept as `bad_request` (the shared table), which still stops the walk; the router's auth alert won't fire for it. Revisit in AEG-11 if the alert matters | C5, F3 |
+| 8 | Free-tier data use | The Gemini free tier may use requests to improve Google's products. Acceptable because the privacy lock (L1) never sends a request with PII to the cloud | L1 |

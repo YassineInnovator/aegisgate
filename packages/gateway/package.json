@@ -10,9 +10,13 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "smoke": "tsx scripts/smoke-ollama.ts",
+    "smoke:groq": "tsx scripts/smoke-groq.ts",
+    "smoke:gemini": "tsx scripts/smoke-gemini.ts",
     "try": "tsx scripts/try-ollama.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.11.0"
+    "@anthropic-ai/sdk": "^1.11.0",
+    "@google/genai": "^3.8.0",
+    "groq-sdk": "^1.6.0"
   }
 }
