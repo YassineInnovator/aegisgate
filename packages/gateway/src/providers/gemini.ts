@@ -7,7 +7,7 @@ import {
   type GenerateContentParameters,
   type GenerateContentResponse,
 } from "@google/genai";
-import { providerError, type FailureStatus, type ProviderError } from "../errors.js";
+import { ProviderError, providerError, type FailureStatus } from "../errors.js";
 import type { ChatRequest, ChatResponse, Provider, StopReason } from "../types.js";
 
 /**
@@ -77,9 +77,22 @@ function geminiFailureStatus(err: unknown): FailureStatus {
   return "other";
 }
 
+/**
+ * Decision 7 (settled in AEG-11): Gemini answers a wrong or expired key with HTTP 400
+ * INVALID_ARGUMENT, not 401. The SDK puts the JSON error body in ApiError.message, whose
+ * ErrorInfo reason is API_KEY_INVALID (message "API key not valid...") or API_KEY_EXPIRED.
+ */
+const INVALID_KEY = /\bAPI_KEY_(?:INVALID|EXPIRED)\b|\bAPI key (?:not valid|expired)\b/i;
+
 /** Converts anything the Gemini SDK can throw into a ProviderError, with the key masked. */
 export function toGeminiError(err: unknown, apiKey?: string): ProviderError {
-  return providerError(err, "gemini", geminiFailureStatus(err), apiKey);
+  const error = providerError(err, "gemini", geminiFailureStatus(err), apiKey);
+  // A key Gemini rejects is an `auth` failure, like Groq's 401, so the router's auth alert
+  // fires for it (F3). The status stays the 400 Gemini sent.
+  if (error.kind === "bad_request" && error.status === 400 && err instanceof ApiError && INVALID_KEY.test(err.message)) {
+    return new ProviderError({ kind: "auth", provider: error.provider, status: error.status, message: error.message, cause: err });
+  }
+  return error;
 }
 
 export class GeminiProvider implements Provider {

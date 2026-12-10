@@ -143,13 +143,30 @@ describe("GeminiProvider with the real @google/genai client", () => {
     expect(err).toMatchObject({ name: "ProviderError", kind: "unreachable", retryable: true });
   }, 15_000);
 
-  it("C5: 400 (e.g. an invalid key) -> bad_request, not retryable, key not in the message", async () => {
+  it("decision 9: 400 for an invalid key -> auth, not retryable, status 400 kept, key not in the message", async () => {
     stub = await startStub((_req, res) =>
-      json(res, 400, { error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }),
+      json(res, 400, {
+        error: {
+          code: 400,
+          message: "API key not valid. Please pass a valid API key.",
+          status: "INVALID_ARGUMENT",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID", domain: "googleapis.com" }],
+        },
+      }),
+    );
+    const err = await gemini(stub.baseURL).chat(REQUEST).catch((e: unknown) => e);
+
+    expect(err).toMatchObject({ kind: "auth", retryable: false, status: 400 });
+    expect((err as Error).message).not.toContain(FAKE_KEY);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("C5: any other 400 -> bad_request, not retryable", async () => {
+    stub = await startStub((_req, res) =>
+      json(res, 400, { error: { code: 400, message: "The input token count exceeds the limit.", status: "INVALID_ARGUMENT" } }),
     );
     const err = await gemini(stub.baseURL).chat(REQUEST).catch((e: unknown) => e);
 
     expect(err).toMatchObject({ kind: "bad_request", retryable: false, status: 400 });
-    expect((err as Error).message).not.toContain(FAKE_KEY);
   });
 });

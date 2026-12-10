@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { toProviderError } from "../errors.js";
 import type { ChatRequest, ChatResponse, Provider, StopReason } from "../types.js";
+import { assertLocalBaseURL, parseTrustedHosts } from "./local-host.js";
 
 /** The one SDK call the adapter makes. Tests inject a fake with this shape. */
 export interface MessagesClient {
@@ -18,6 +19,11 @@ export interface OllamaProviderOptions {
   apiKey?: string;
   /** Default 60 s (the SDK's is 10 min): a hung local model must fail fast. */
   timeoutMs?: number;
+  /**
+   * Hosts besides loopback that `baseURL` may point at (L4). Default: LOCAL_TRUSTED_HOSTS
+   * from the environment, read when the provider is built.
+   */
+  trustedHosts?: readonly string[];
   /** Inject a fake client in unit tests; built from the options above otherwise. */
   client?: MessagesClient;
   /** Clock used for latencyMs. Default: performance.now. */
@@ -54,6 +60,12 @@ export class OllamaProvider implements Provider {
   private readonly now: () => number;
 
   constructor(opts: OllamaProviderOptions) {
+    // L4: checked even when a client is injected, so the declared baseURL is always local.
+    assertLocalBaseURL(
+      opts.baseURL ?? OLLAMA_DEFAULT_BASE_URL,
+      opts.trustedHosts ?? parseTrustedHosts(process.env.LOCAL_TRUSTED_HOSTS),
+      "OllamaProvider",
+    );
     this.model = opts.model;
     this.client = opts.client ?? createOllamaClient(opts);
     this.now = opts.now ?? (() => performance.now());
